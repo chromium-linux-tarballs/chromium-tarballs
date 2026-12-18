@@ -49,36 +49,38 @@ jobs:
           new_releases=""
           for cp in $CHANNEL_PLATFORM_LIST; do
               channel=${cp%=*}; platform=${cp#*=}
-              version=$(jq -r --arg PLATFORM "${platform}" --arg CHANNEL "${channel}" \
-                'limit(1; .releases[] | select(.name | test("/platforms/\($PLATFORM)/channels/\($CHANNEL)/")) | .version)' \
+              echo "Channel \"${channel}\":"
+              version_list=$(jq -r --arg PLATFORM "${platform}" --arg CHANNEL "${channel}" \
+                '[ .releases[] | select(.name | test("/platforms/\($PLATFORM)/channels/\($CHANNEL)/")) | .version ] | unique | .[]' \
                 releases.json)
-              test -n "${version}" || continue
-              if ! echo "${version}" | tr '\n' '~' | grep -Pq '^(\d{1,4}\.){3}\d{1,4}~$'; then
-                  echo "Error: Platform \"${platform}\" channel \"${channel}\" has invalid version \"${version}\""
-                  exit 1
-              fi
-              echo "Channel \"${channel}\" is at version ${version}"
-              if git rev-parse "${version}" >/dev/null 2>&1; then
-                  echo "Tag ${version} already exists"
-                  continue
-              fi
-              _ver=$(jq -r --arg PLATFORM "${platform}" --arg CHANNEL "${channel}" --arg VERSION "${version}" \
-                'limit(1; .releases[]
-                 | select(.version==$VERSION)
-                 | select(.name | test("/platforms/\($PLATFORM)/channels/\($CHANNEL)/"))
-                 | "Chromium \(.version): \($CHANNEL) "
-                   + (.serving.startTime
-                      | sub("\\.\\d+"; "")
-                      | fromdateiso8601
-                      | strftime("(%B %d, %Y at %I:%M UTC)")) )
-                ' releases.json)
-              echo "Tagging ${_ver}"
-              git tag -a "${version}" -m "${_ver}"
-              if [ -n "$new_releases" ]; then
-                  new_releases="${new_releases} | ${_ver}"
-              else
-                  new_releases="${_ver}"
-              fi
+              test -n "${version_list}" || echo "  No new releases"
+              for version in ${version_list}; do
+                  if ! echo "${version}" | tr '\n' '~' | grep -Pq '^(\d{1,4}\.){3}\d{1,4}~$'; then
+                      echo "Error: Platform \"${platform}\" channel \"${channel}\" has invalid version \"${version}\""
+                      exit 1
+                  fi
+                  if git show "${version}" -- >/dev/null 2>&1; then
+                      echo "  Tag ${version} already exists"
+                      continue
+                  fi
+                  _ver=$(jq -r --arg PLATFORM "${platform}" --arg CHANNEL "${channel}" --arg VERSION "${version}" \
+                    'limit(1; .releases[]
+                     | select(.version==$VERSION)
+                     | select(.name | test("/platforms/\($PLATFORM)/channels/\($CHANNEL)/"))
+                     | "Chromium \(.version): \($CHANNEL) "
+                       + (.serving.startTime
+                          | sub("\\.\\d+"; "")
+                          | fromdateiso8601
+                          | strftime("(%B %d, %Y at %I:%M UTC)")) )
+                    ' releases.json)
+                  echo "  Tagging ${_ver}"
+                  git tag -a -m "${_ver}" "${version}"
+                  if [ -n "${new_releases}" ]; then
+                      new_releases="${new_releases} | ${_ver}"
+                  else
+                      new_releases="${_ver}"
+                  fi
+              done
           done
           echo " "
           echo "Pushing tags to GitHub"

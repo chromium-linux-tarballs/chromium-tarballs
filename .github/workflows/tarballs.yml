@@ -123,8 +123,8 @@ jobs:
           artifactErrorsFailBuild: true # Fail the workflow if artefact upload fails
           replacesArtifacts: true # If tag/release exists, replace assets
           allowUpdates: true # Allow modifying existing releases for the same tag
-          # Mark as pre-release if the channel is not 'stable'
-          prerelease: ${{ needs.generate-tarball.outputs.channel != 'stable' }}
+          # Mark as pre-release if the channel is 'beta' or 'dev'
+          prerelease: ${{ contains('beta|dev', needs.generate-tarball.outputs.channel) }}
           token: ${{ secrets.GITHUB_TOKEN }}
           tag: ${{ inputs.version || github.ref_name }}
           name: ${{ needs.generate-tarball.outputs.annotation }}
