@@ -1,3 +1,4 @@
+---
 name: Chromium Version Tagging
 
 on:
@@ -25,10 +26,10 @@ jobs:
         run: |
           starttime=$(date -Isec -d '7 days ago' -u | sed 's/+.*/Z/')
           curl --fail-with-body --max-time 30 --no-progress-meter -o releases.json \
-            "https://versionhistory.googleapis.com/v1/chrome/platforms/all/channels/all/versions/all/releases?filter=starttime%3E=$starttime&order_by=version%20desc"
-          for cp in $CHANNEL_PLATFORM_LIST; do
+            "https://versionhistory.googleapis.com/v1/chrome/platforms/all/channels/all/versions/all/releases?filter=starttime%3E=${starttime}&order_by=version%20desc"
+          for cp in ${CHANNEL_PLATFORM_LIST}; do
               channel=${cp%=*}; platform=${cp#*=}
-              echo "Latest version(s) in the \"$channel\" channel:"
+              echo "Latest version(s) in the \"${channel}\" channel:"
               jq -r --arg PLATFORM "${platform}" --arg CHANNEL "${channel}" \
                 'limit(10; .releases[]
                  | select(.name | test("/platforms/\($PLATFORM)/channels/\($CHANNEL)/"))
@@ -47,7 +48,7 @@ jobs:
         run: |
           exec 2>&1
           new_releases=""
-          for cp in $CHANNEL_PLATFORM_LIST; do
+          for cp in ${CHANNEL_PLATFORM_LIST}; do
               channel=${cp%=*}; platform=${cp#*=}
               echo "Channel \"${channel}\":"
               version_list=$(jq -r --arg PLATFORM "${platform}" --arg CHANNEL "${channel}" \
@@ -87,10 +88,10 @@ jobs:
           (set -x; git push --follow-tags)
 
           # Export new releases for IRC notification
-          echo "new_releases=$new_releases" >> "$GITHUB_OUTPUT"
+          echo "new_releases=${new_releases}" >> "${GITHUB_OUTPUT}"
 
       - name: Update IRC
-        uses: Gottox/irc-message-action@5ab60c2121053c99a383753390fb169a0045694d # v2.1.5
+        uses: gottox/irc-message-action@5ab60c2121053c99a383753390fb169a0045694d # v2.1.5
         if: steps.tag_versions.outputs.new_releases != '' && github.repository == 'chromium-linux-tarballs/chromium-tarballs'
         continue-on-error: true
         with:

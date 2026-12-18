@@ -1,3 +1,4 @@
+---
 name: Chromium Tarball Generation
 
 # Workflow triggers on tag pushes or manual dispatch
@@ -32,7 +33,7 @@ jobs:
             /usr/local/share/powershell \
             /usr/share/dotnet \
             /usr/share/swift \
-            "$AGENT_TOOLSDIRECTORY"
+            "${AGENT_TOOLSDIRECTORY}"
           echo "After:"
           df -m .
           echo ">>> Space freed"
@@ -60,13 +61,12 @@ jobs:
           echo "Detected Tag Subject: ${tag_subject}"
           echo "Detected Channel: ${release_channel}"
 
-
       - name: Package Chromium tarballs for ${{ inputs.version || github.ref_name }}
         run: |
           ./package_chromium.sh "${{ inputs.version || github.ref_name }}"
           # Check if expected directories exist after packaging
-          test -d src/third_party/llvm     || echo '* NOTE: Failed to download LLVM components (`src/third_party/llvm` missing)' >> $GITHUB_STEP_SUMMARY
-          test -d src/third_party/rust-src || echo '* NOTE: Failed to download Rust components (`src/third_party/rust-src` missing)' >> $GITHUB_STEP_SUMMARY
+          test -d src/third_party/llvm     || echo '* NOTE: Failed to download LLVM components (`src/third_party/llvm` missing)' >> ${GITHUB_STEP_SUMMARY}
+          test -d src/third_party/rust-src || echo '* NOTE: Failed to download Rust components (`src/third_party/rust-src` missing)' >> ${GITHUB_STEP_SUMMARY}
 
       - name: Archive build artefacts
         # Upload artefacts for use in subsequent jobs (S3 upload, GitHub Release)
@@ -130,6 +130,7 @@ jobs:
           name: ${{ needs.generate-tarball.outputs.annotation }}
           body: |
             **Artefacts are attached directly to this GitHub release.**
+
       - name: Notify success (Release)
         if: success() && github.repository == 'chromium-linux-tarballs/chromium-tarballs'
         continue-on-error: true
