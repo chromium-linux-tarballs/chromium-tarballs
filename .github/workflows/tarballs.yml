@@ -64,11 +64,11 @@ jobs:
         run: |
           ./package_chromium.sh "${VERSION}"
 
-      - name: Archive build artefacts
-        # Upload artefacts for use in subsequent jobs (S3 upload, GitHub Release)
+      - name: Archive build artifacts
+        # Upload artifacts for use in subsequent jobs (S3 upload, GitHub Release)
         uses: actions/upload-artifact@v7
         with:
-            name: build-artefacts
+            name: build-artifacts
             path: out/chromium*.tar.xz*
             compression-level: 0 # Tarballs are already compressed
             retention-days: 5
@@ -95,27 +95,27 @@ jobs:
           nickname: chromium-notifs
           message: "❌ Failed to generate Chromium tarballs for ${{ env.VERSION }} (${{ steps.get_release_info.outputs.channel }})"
 
-  # Create GitHub Release and upload artefacts directly to it.
+  # Create GitHub Release and upload artifacts directly to it.
   create-release:
     runs-on: ubuntu-slim
     needs: [generate-tarball]
     steps:
 
-      - name: Download build artefacts
+      - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
-          name: build-artefacts
+          name: build-artifacts
 
-      - name: List downloaded artefacts
+      - name: List downloaded artifacts
         run: ls -l chromium*.tar.xz*
 
-      - name: Create release and upload artefacts
+      - name: Create release and upload artifacts
         id: create_release
         uses: ncipollo/release-action@440c8c1cb0ed28b9f43e4d1d670870f059653174 # v1.16.0
         with:
           # Attach files matching this pattern from the workspace to the release
           artifacts: "chromium*.tar.xz*"
-          artifactErrorsFailBuild: true # Fail the workflow if artefact upload fails
+          artifactErrorsFailBuild: true # Fail the workflow if artifact upload fails
           replacesArtifacts: true # If tag/release exists, replace assets
           allowUpdates: true # Allow modifying existing releases for the same tag
           # Mark as pre-release if the channel is 'beta' or 'dev'
@@ -124,7 +124,7 @@ jobs:
           tag: ${{ env.VERSION }}
           name: ${{ needs.generate-tarball.outputs.annotation }}
           body: |
-            **Artefacts are attached directly to this GitHub release.**
+            **Artifacts are attached directly to this GitHub release.**
 
       - name: Add release link to workflow run summary
         run: echo "[Release page](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION})" >> ${GITHUB_STEP_SUMMARY}
