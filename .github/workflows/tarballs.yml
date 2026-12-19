@@ -41,6 +41,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: master
           fetch-depth: 0 # Fetch all history needed for tag annotations
 
       - name: Configure Git

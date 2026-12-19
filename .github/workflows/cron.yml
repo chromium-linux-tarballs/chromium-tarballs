@@ -72,10 +72,10 @@ jobs:
                        + (.serving.startTime
                           | sub("\\.\\d+"; "")
                           | fromdateiso8601
-                          | strftime("(%B %d, %Y at %I:%M UTC)")) )
+                          | strftime("(%B %d, %Y at %H:%M UTC)")) )
                     ' releases.json)
                   echo "  Tagging ${_ver}"
-                  git tag -a -m "${_ver}" "${version}"
+                  git tag -a -m "${_ver}" "${version}" remotes/origin/release-tags
                   if [ -n "${new_releases}" ]; then
                       new_releases="${new_releases} | ${_ver}"
                   else
