@@ -13,6 +13,9 @@ on:
         description: Tag to run the workflow for
         required: true
 
+env:
+  VERSION: ${{ inputs.version || github.ref_name }}
+
 jobs:
   generate-tarball:
     runs-on: ubuntu-latest
@@ -20,23 +23,17 @@ jobs:
       # Pass annotation subject and channel to other jobs
       annotation: ${{ steps.get_release_info.outputs.annotation }}
       channel: ${{ steps.get_release_info.outputs.channel }}
-
     steps:
-      - name: Free up space on the runner
+
+      - name: Debugging info
+        env:
+          CUR_GITHUB_CONTEXT: ${{ toJson(github) }}
         run: |
-          echo ">>> Freeing up disk space"
-          echo "Before:"
-          df -m .
-          sudo rm -rf \
-            /usr/local/.ghcup \
-            /usr/local/lib/android \
-            /usr/local/share/powershell \
-            /usr/share/dotnet \
-            /usr/share/swift \
-            "${AGENT_TOOLSDIRECTORY}"
-          echo "After:"
-          df -m .
-          echo ">>> Space freed"
+          echo "\"github\": ${CUR_GITHUB_CONTEXT}"
+          unset CUR_GITHUB_CONTEXT
+          echo " "
+          echo "Environment variables:"
+          env | sort
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -55,19 +52,17 @@ jobs:
         # The fetch is necessary to get the full tag annotation, even with fetch-depth=0
         run: |
           git fetch --depth=1 origin +refs/tags/*:refs/tags/*
-          tag_subject=$(git tag -l --format='%(contents:subject)' "${{ inputs.version || github.ref_name }}")
+          tag_subject=$(git tag -l --format='%(contents:subject)' "${VERSION}")
           echo "annotation=${tag_subject}" >> ${GITHUB_OUTPUT}
           release_channel=$(echo "${tag_subject}" | awk '{ print $3 }')
           echo "channel=${release_channel}" >> ${GITHUB_OUTPUT}
           echo "Detected Tag Subject: ${tag_subject}"
           echo "Detected Channel: ${release_channel}"
+          echo "## ${tag_subject}" >> ${GITHUB_STEP_SUMMARY}
 
-      - name: Package Chromium tarballs for ${{ inputs.version || github.ref_name }}
+      - name: Package Chromium tarballs for ${{ env.VERSION }}
         run: |
-          ./package_chromium.sh "${{ inputs.version || github.ref_name }}"
-          # Check if expected directories exist after packaging
-          test -d src/third_party/llvm     || echo '* NOTE: Failed to download LLVM components (`src/third_party/llvm` missing)' >> ${GITHUB_STEP_SUMMARY}
-          test -d src/third_party/rust-src || echo '* NOTE: Failed to download Rust components (`src/third_party/rust-src` missing)' >> ${GITHUB_STEP_SUMMARY}
+          ./package_chromium.sh "${VERSION}"
 
       - name: Archive build artefacts
         # Upload artefacts for use in subsequent jobs (S3 upload, GitHub Release)
@@ -88,7 +83,7 @@ jobs:
           notice: false
           channel: "#gentoo-chromium"
           nickname: chromium-notifs
-          message: "✅ Successfully generated Chromium tarballs for ${{ inputs.version || github.ref_name }} (${{ steps.get_release_info.outputs.channel }})"
+          message: "✅ Successfully generated Chromium tarballs for ${{ env.VERSION }} (${{ steps.get_release_info.outputs.channel }})"
 
       - name: Notify failure (Generation)
         if: (failure() || cancelled()) && github.repository == 'chromium-linux-tarballs/chromium-tarballs'
@@ -98,15 +93,14 @@ jobs:
           notice: false
           channel: "#gentoo-chromium"
           nickname: chromium-notifs
-          message: "❌ Failed to generate Chromium tarballs for ${{ inputs.version || github.ref_name }} (${{ steps.get_release_info.outputs.channel }})"
+          message: "❌ Failed to generate Chromium tarballs for ${{ env.VERSION }} (${{ steps.get_release_info.outputs.channel }})"
 
   # Create GitHub Release and upload artefacts directly to it.
   create-release:
-    name: Create GitHub Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     needs: [generate-tarball]
-
     steps:
+
       - name: Download build artefacts
         uses: actions/download-artifact@v4
         with:
@@ -115,7 +109,7 @@ jobs:
       - name: List downloaded artefacts
         run: ls -l chromium*.tar.xz*
 
-      - name: Create Release and Upload Artefacts
+      - name: Create release and upload artefacts
         id: create_release
         uses: ncipollo/release-action@440c8c1cb0ed28b9f43e4d1d670870f059653174 # v1.16.0
         with:
@@ -127,12 +121,15 @@ jobs:
           # Mark as pre-release if the channel is 'beta' or 'dev'
           prerelease: ${{ contains('beta|dev', needs.generate-tarball.outputs.channel) }}
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ inputs.version || github.ref_name }}
+          tag: ${{ env.VERSION }}
           name: ${{ needs.generate-tarball.outputs.annotation }}
           body: |
             **Artefacts are attached directly to this GitHub release.**
 
-      - name: Notify success (Release)
+      - name: Add release link to workflow run summary
+        run: echo "[Release page](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION})" >> ${GITHUB_STEP_SUMMARY}
+
+      - name: Notify success via IRC
         if: success() && github.repository == 'chromium-linux-tarballs/chromium-tarballs'
         continue-on-error: true
         uses: Gottox/irc-message-action@5ab60c2121053c99a383753390fb169a0045694d # v2.1.5
@@ -141,9 +138,9 @@ jobs:
           notice: false
           channel: "#gentoo-chromium"
           nickname: chromium-notifs
-          message: "✅ Successfully created GH release for Chromium tarballs @ ${{ inputs.version || github.ref_name }} ${{ needs.generate-tarball.outputs.channel && format('({0})', needs.generate-tarball.outputs.channel)}}"
+          message: "✅ Successfully created GH release for Chromium tarballs @ ${{ env.VERSION }} ${{ needs.generate-tarball.outputs.channel && format('({0})', needs.generate-tarball.outputs.channel)}}"
 
-      - name: Notify failure (Release)
+      - name: Notify failure via IRC
         if: (failure() || cancelled()) && github.repository == 'chromium-linux-tarballs/chromium-tarballs'
         uses: Gottox/irc-message-action@5ab60c2121053c99a383753390fb169a0045694d # v2.1.5
         with:
@@ -151,4 +148,4 @@ jobs:
           notice: false
           channel: "#gentoo-chromium"
           nickname: chromium-notifs
-          message: "❌ Failed to create (or update) GH release for Chromium tarballs @ ${{ inputs.version || github.ref_name }} ${{ needs.generate-tarball.outputs.channel && format('({0})', needs.generate-tarball.outputs.channel)}}"
+          message: "❌ Failed to create (or update) GH release for Chromium tarballs @ ${{ env.VERSION }} ${{ needs.generate-tarball.outputs.channel && format('({0})', needs.generate-tarball.outputs.channel)}}"
