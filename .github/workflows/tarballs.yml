@@ -13,6 +13,8 @@ on:
         description: Tag to run the workflow for
         required: true
 
+run-name: 'Chromium tarball: ${{ inputs.version || github.ref_name }}'
+
 env:
   VERSION: ${{ inputs.version || github.ref_name }}
 
@@ -120,7 +122,7 @@ jobs:
           allowUpdates: true # Allow modifying existing releases for the same tag
           # Mark as pre-release if the channel is 'beta' or 'dev'
           prerelease: ${{ contains('beta|dev', needs.generate-tarball.outputs.channel) }}
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ github.token }}
           tag: ${{ env.VERSION }}
           name: ${{ needs.generate-tarball.outputs.annotation }}
           body: |
@@ -128,6 +130,14 @@ jobs:
 
       - name: Add release link to workflow run summary
         run: echo "[Release page](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${VERSION})" >> ${GITHUB_STEP_SUMMARY}
+
+      - name: Additional handling for extended-channel releases
+        if: contains('extended|ltc|lts', needs.generate-tarball.outputs.channel)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          exec 2>&1; set -x
+          gh workflow run extended.yml -f version=$VERSION -f notify=true
 
       - name: Notify success via IRC
         if: success() && github.repository == 'chromium-linux-tarballs/chromium-tarballs'

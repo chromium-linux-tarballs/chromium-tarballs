@@ -1,0 +1,294 @@
+---
+name: Extended Release Support
+
+# This workflow produces updates to the repository at
+# https://salsa.debian.org/chromium-team/ungoogled-chromium-extended
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        required: true
+        description: Chromium release version
+      dry-run:
+        type: boolean
+        default: false
+        description: Do not push any changes
+      notify:
+        type: boolean
+        default: false
+        description: Notify in case of failure
+
+run-name: 'Extended release: ${{inputs.version}}'
+
+env:
+  TARBALL_URL: https://github.com/chromium-linux-tarballs/chromium-tarballs/releases/download/${{inputs.version}}/chromium-${{inputs.version}}-linux.tar.xz
+  UC_REPO_URL: https://github.com/ungoogled-software/ungoogled-chromium.git
+  UC_EXT_REPO_URL: https://salsa.debian.org/chromium-team/ungoogled-chromium-extended.git
+  VERSION: ${{inputs.version}}
+  VERSION_REGEX: '\d{2,3}\.\d\.\d{4,5}\.\d{1,3}'
+
+jobs:
+  add-extended-version:
+    runs-on: ubuntu-latest
+    steps:
+
+      - name: Debugging info
+        env:
+          CUR_GITHUB_CONTEXT: ${{ toJson(github) }}
+        run: |
+          echo "\"github\": ${CUR_GITHUB_CONTEXT}"
+          unset CUR_GITHUB_CONTEXT
+          echo " "
+          echo "Environment variables:"
+          env | sort
+
+      - name: Validate workflow inputs
+        run: |
+          perl -T -C0 -e '$| = 1;' \
+            -e 'sub chk($$$) { ($v, $r, $w) = @_; $ENV{$v} =~ /^($r)$/ and print "$v: OK\n" or die "error: invalid $w\n"; }' \
+            -e 'chk("VERSION", qr/${{env.VERSION_REGEX}}/, "version");'
+
+      - name: Check Chromium release info for this version
+        id: check
+        run: |
+          if curl --fail --head --max-time 30 --no-progress-meter $TARBALL_URL >/dev/null 2>&1
+          then
+            echo "Chromium tarball is present at $TARBALL_URL ."
+          else
+            echo "Error: No Chromium tarball release exists for $VERSION"
+            exit 1
+          fi
+          if ! curl --fail --max-time 30 --no-progress-meter -o releases.json \
+                 "https://versionhistory.googleapis.com/v1/chrome/platforms/all/channels/all/versions/$VERSION/releases"
+          then
+            echo "Error: Failed to query Chromium version API for $VERSION"
+            exit 1
+          fi
+          jq -r '.releases[].name' releases.json > names.txt
+          if grep -q /win/channels/extended/ names.txt || \
+             grep -q '/chromeos/channels/lt[cs]/' names.txt
+          then
+            echo "$VERSION is an extended/ltc/lts release."
+          else
+            echo "Error: $VERSION is NOT a Chromium version in the extended, ltc, nor lts channels"
+            exit 1
+          fi
+          t_now=$(date '+%s')
+          is_recent=false
+          for start_time in $(jq -r '.releases[].serving.startTime' releases.json)
+          do
+            t=$(date -d "$start_time" '+%s')
+            if [ $((t_now - t)) -lt 604800 ]
+            then
+              is_recent=true
+              break
+            fi
+          done
+          if [ "_$GITHUB_REPOSITORY_OWNER" != _chromium-linux-tarballs ]
+          then
+            # Unofficial run
+            echo "$VERSION is recent: $is_recent"
+          elif $is_recent
+          then
+            echo "$VERSION was released within the last week."
+          else
+            echo "Error: $VERSION was NOT released within the last week."
+            exit 1
+          fi
+          if grep -q /linux/channels/stable/ names.txt
+          then
+            echo "$VERSION is also a Chromium stable-channel (Linux) version!"
+            echo 'Nothing more needs to be done.'
+          else
+            echo not-stable=true >> $GITHUB_OUTPUT
+          fi
+
+      - name: Install required packages
+        if: steps.check.outputs.not-stable
+        run: |
+          exec 2>&1; set -x
+          sudo apt-get -y --no-install-recommends install quilt
+          # No further sudo(8) access is needed
+          sudo rm -v /etc/sudoers
+
+      - name: Configure Git
+        if: steps.check.outputs.not-stable
+        run: |
+          git config --global user.name "U-C Extended Releases"
+          git config --global user.email "chromium@packages.debian.org"
+          git config --global advice.detachedHead false
+
+      - name: Get list of existing ungoogled-chromium Git tags
+        if: steps.check.outputs.not-stable
+        run: |
+          git ls-remote --refs --tags --sort=version:refname $UC_REPO_URL > main-tags-full.txt
+          awk '{print $2}' main-tags-full.txt \
+          | sed 's:.*/::' | grep -Px "$VERSION_REGEX-\\d" > main-tags.txt
+          echo "Found $(wc -l < main-tags.txt) recognized version tags in the main repository."
+          echo ' '
+          echo 'Latest tags:'
+          tail -n20 main-tags.txt
+
+      - name: Get list of existing ungoogled-chromium-extended Git tags
+        if: steps.check.outputs.not-stable
+        run: |
+          git ls-remote --refs --tags --sort=version:refname $UC_EXT_REPO_URL > extended-tags-full.txt
+          awk '{print $2}' extended-tags-full.txt \
+          | sed 's:.*/::' | grep -Px "$VERSION_REGEX-\\d" > extended-tags.txt
+          echo "Found $(wc -l < extended-tags.txt) recognized version tags in the extended repository."
+          echo ' '
+          echo 'Latest tags:'
+          tail -n20 extended-tags.txt
+
+      - name: Find nearest compatible preceding tag for ${{env.VERSION}}
+        if: steps.check.outputs.not-stable
+        id: tag
+        run: |
+          exec 2>&1
+          if grep -Fqx "$VERSION-1" main-tags.txt extended-tags.txt
+          then
+            echo "A tag already exists for $VERSION !"
+            echo 'Nothing more needs to be done.'
+            exit 0
+          fi
+          best_tag=0.0
+          compat_ver_regex="^$(sed 's/[0-9]*$//; s/\./\\./g' <<< $VERSION)"
+          for repo in main extended
+          do
+            for tag in $(grep "$compat_ver_regex" $repo-tags.txt)
+            do
+              if dpkg --compare-versions $tag gt $best_tag && \
+                 dpkg --compare-versions $tag lt $VERSION-99
+              then
+                best_tag=$tag
+                best_tag_repo=$repo
+              fi
+            done
+          done
+          if [ $best_tag = 0.0 ]
+          then
+            echo 'No suitable tag found in either the main or extended ungoogled-chromium repositories.'
+            echo "Unfortunately, Chromium version $VERSION cannot be supported at this time."
+          else
+            echo "Best tag found: $best_tag (in the $best_tag_repo repository)"
+            echo best=$best_tag >> $GITHUB_OUTPUT
+            echo best-repo=$best_tag_repo >> $GITHUB_OUTPUT
+          fi
+
+      - name: Clone repository for the found tag
+        if: steps.tag.outputs.best
+        env:
+          BEST_TAG: ${{steps.tag.outputs.best}}
+          BEST_REPO: ${{steps.tag.outputs.best-repo}}
+        run: |
+          exec 2>&1
+          case "$BEST_REPO" in
+            main) repo_url=$UC_REPO_URL ;;
+            ext*) repo_url=$UC_EXT_REPO_URL ;;
+            *)    exit 1 ;;
+          esac
+          set -x
+          git clone --branch=$BEST_TAG --depth=1 $repo_url best-uc
+          git -C best-uc log -n1 --decorate
+
+      - name: Download and unpack tarball for ${{env.VERSION}}
+        if: steps.tag.outputs.best
+        run: |
+          exec 2>&1; set -x
+          curl --fail --location --max-time 120 --no-progress-meter --remote-name $TARBALL_URL
+          tar xJf chromium-$VERSION-linux.tar.xz
+
+      - name: Check that patches for the tag apply to ${{env.VERSION}}
+        if: steps.tag.outputs.best
+        env:
+          BEST_TAG: ${{steps.tag.outputs.best}}
+        run: |
+          exec 2>&1
+          if (set -x; cd chromium-$VERSION && \
+              QUILT_PATCHES=../best-uc/patches quilt push -a --fuzz=0)
+          then
+            echo ' '; echo "Success: Patch series for $BEST_TAG applies cleanly to $VERSION."
+          else
+            echo ' '; echo "Failure: Patch series for $BEST_TAG DOES NOT apply cleanly to $VERSION."
+            exit 1
+          fi
+
+      - name: Clone the extended-release repository
+        if: steps.tag.outputs.best
+        run: |
+          exec 2>&1; set -x
+          git clone --depth=10 $UC_EXT_REPO_URL uc-extended
+          git -C uc-extended log -n1 --decorate
+
+      - name: Prepare new sync commit and tags
+        if: steps.tag.outputs.best-repo == 'main'
+        env:
+          BEST_TAG: ${{steps.tag.outputs.best}}
+        run: |
+          exec 2>&1; set -x
+          rsync -ac --delete --exclude=/.git --exclude=/extended_fix.txt \
+            best-uc/ uc-extended
+          cd uc-extended
+          # Re-add the note to the README file
+          sed 's/^\.$/ /' << END | patch -p1 -F0
+          --- a/README.md
+          +++ b/README.md
+          @@ -2,6 +2,16 @@
+          .
+           *A lightweight approach to removing Google web service dependency*
+          .
+          +> [!NOTE]
+          +> This repository provides ungoogled-chromium support for Chromium
+          +> **extended**/**ltc**/**lts** release versions. In most cases,
+          +> patches for these versions are identical to those of the last
+          +> preceding stable release, but every now and then a minor edit is
+          +> needed to resolve patch conflicts.
+          +>
+          +> For regular stable release support, please visit the [official
+          +> ungoogled-chromium repository](https://github.com/ungoogled-software/ungoogled-chromium).
+          +
+           **Help is welcome!** See the [docs/contributing.md](docs/contributing.md) document for more information.
+          .
+           ## Objectives
+          END
+          git add -A
+          git commit -m "Sync with ungoogled-chromium $BEST_TAG"
+          git tag $BEST_TAG
+          git tag $VERSION-1
+          git log -n1 --name-status --decorate --format=fuller
+
+      - name: Prepare new tag
+        if: steps.tag.outputs.best-repo == 'extended'
+        env:
+          BEST_TAG: ${{steps.tag.outputs.best}}
+        run: |
+          exec 2>&1; set -x
+          cd uc-extended
+          git tag $VERSION-1 $BEST_TAG
+          git log -n1 --decorate --format=fuller $VERSION-1
+
+      - name: Push updates
+        if: steps.tag.outputs.best && !fromJSON(inputs.dry-run)
+        env:
+          PATH: /usr/bin
+          SALSA_TOKEN: ${{secrets.UC_EXT_SALSA_TOKEN}}
+        run: |
+          exec 2>&1
+          test -n "$SALSA_TOKEN" || exit 0
+          git config --global credential.helper store
+          creds=$HOME/.git-credentials
+          rm -f $creds
+          cat > $creds <<< "https://uc-ext:$SALSA_TOKEN@salsa.debian.org"
+          (set -x; git -C uc-extended push --tags origin HEAD)
+          rm $creds
+
+      - name: Send e-mail notification in case of failure
+        if: failure() && fromJSON(inputs.notify) && !fromJSON(inputs.dry-run)
+        run: |
+          echo TODO
+
+
+
+# end extended.yml
